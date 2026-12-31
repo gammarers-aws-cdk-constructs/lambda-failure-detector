@@ -1,4 +1,4 @@
-import { Duration } from 'aws-cdk-lib';
+import { Duration, Tags } from 'aws-cdk-lib';
 import {
   Alarm,
   AlarmRule,
@@ -37,6 +37,15 @@ const LAMBDA_METRIC_NAMESPACE = 'AWS/Lambda';
 const LOG_METRIC_VALUE = '1';
 /** Default value when no matching log events occur in the period. */
 const LOG_METRIC_DEFAULT_VALUE = 0;
+/** Suffixes appended to {@link LambdaFailureDetectorProps.alarmNamePrefix}. */
+const ALARM_NAME_SUFFIX = Object.freeze({
+  ERRORS: 'Errors',
+  THROTTLES: 'Throttles',
+  DEAD_LETTER_ERRORS: 'DeadLetterErrors',
+  DESTINATION_DELIVERY_FAILURES: 'DestinationDeliveryFailures',
+  ITERATOR_AGE: 'IteratorAge',
+  COMPOSITE_FAILURE: 'CompositeFailure',
+} as const);
 
 /**
  * Resolved alarm settings after applying {@link AlarmConfig} defaults.
@@ -48,12 +57,29 @@ interface ResolvedAlarmConfig {
   readonly treatMissingData: TreatMissingData;
 }
 
+/**
+ * Shared name, description, and tag inputs used when creating each alarm.
+ */
+interface AlarmIdentityContext {
+  readonly functionName: string;
+  readonly alarmNamePrefix?: string;
+  readonly alarmTags: readonly AlarmTag[];
+  readonly alarmIdentity?: FailureAlarmIdentityOptions;
+}
+
+interface ResolvedAlarmAppearance {
+  readonly alarmName?: string;
+  readonly alarmDescription: string;
+  readonly alarmTags: readonly AlarmTag[];
+}
+
 interface MetricAlarmProps {
   readonly metric: IMetric;
   readonly threshold: number;
   readonly evaluationPeriods: number;
   readonly treatMissingData: TreatMissingData;
   readonly alarmTopic?: ITopic;
+  readonly appearance: ResolvedAlarmAppearance;
 }
 
 /**
@@ -117,6 +143,87 @@ const requireLogGroupForFilters = (
 };
 
 /**
+ * Resolves an alarm name from an override, a prefix, or CloudFormation auto-naming.
+ *
+ * @param alarmNamePrefix - Optional prefix from {@link LambdaFailureDetectorProps.alarmNamePrefix}.
+ * @param suffix - Stable suffix for this alarm.
+ * @param overrideName - Per-alarm name override.
+ * @returns Explicit alarm name, or undefined to keep auto-naming.
+ */
+const resolveAlarmName = (
+  alarmNamePrefix: string | undefined,
+  suffix: string,
+  overrideName: string | undefined,
+): string | undefined => {
+  if (overrideName) {
+    return overrideName;
+  }
+
+  if (!alarmNamePrefix) {
+    return undefined;
+  }
+
+  return `${alarmNamePrefix}-${suffix}`;
+};
+
+/**
+ * Builds the default description for a platform metric alarm.
+ *
+ * @param metricName - Platform metric name.
+ * @param functionName - Lambda function name token or literal.
+ * @returns Description that identifies the metric and function.
+ */
+const defaultPlatformAlarmDescription = (metricName: string, functionName: string): string => (
+  `Lambda ${metricName} for function ${functionName}`
+);
+
+/**
+ * Builds the default description for a log-filter alarm.
+ *
+ * @param filter - Log filter that owns the alarm.
+ * @param functionName - Lambda function name token or literal.
+ * @returns Description that identifies the filter id, metric, and function.
+ */
+const defaultLogFilterAlarmDescription = (
+  filter: LogFailureFilter,
+  functionName: string,
+): string => (
+  `Log filter ${filter.id} (${filter.metricNamespace}/${filter.metricName}) for function ${functionName}`
+);
+
+/**
+ * Resolves name, description, and tags for one alarm.
+ *
+ * @param context - Shared identity inputs.
+ * @param suffix - Name suffix used with `alarmNamePrefix`.
+ * @param defaultDescription - Description used when no override is set.
+ * @param identity - Optional per-alarm name and description overrides.
+ * @returns Appearance applied to the alarm resource.
+ */
+const resolveAlarmAppearance = (
+  context: AlarmIdentityContext,
+  suffix: string,
+  defaultDescription: string,
+  identity?: AlarmIdentity,
+): ResolvedAlarmAppearance => ({
+  alarmName: resolveAlarmName(context.alarmNamePrefix, suffix, identity?.alarmName),
+  alarmDescription: identity?.alarmDescription ?? defaultDescription,
+  alarmTags: context.alarmTags,
+});
+
+/**
+ * Applies caller tags to one alarm or composite alarm.
+ *
+ * @param alarm - Alarm construct that should receive the tags.
+ * @param alarmTags - Tags from {@link LambdaFailureDetectorProps.alarmTags}.
+ */
+const applyAlarmTags = (alarm: Construct, alarmTags: readonly AlarmTag[]): void => {
+  for (const tag of alarmTags) {
+    Tags.of(alarm).add(tag.key, tag.value);
+  }
+};
+
+/**
  * Registers an SNS alarm action when a topic is configured.
  *
  * @param alarm - Alarm that should notify the topic.
@@ -139,7 +246,7 @@ const attachAlarmActions = (alarm: AlarmBase, alarmTopic?: ITopic): void => {
  *
  * @param scope - Parent construct.
  * @param id - Construct id.
- * @param props - Metric, thresholds, and an optional SNS topic.
+ * @param props - Metric, thresholds, appearance, and an optional SNS topic.
  * @returns Configured CloudWatch alarm.
  */
 const createMetricAlarm = (
@@ -153,8 +260,11 @@ const createMetricAlarm = (
     comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
     evaluationPeriods: props.evaluationPeriods,
     treatMissingData: props.treatMissingData,
+    alarmDescription: props.appearance.alarmDescription,
+    ...(props.appearance.alarmName !== undefined ? { alarmName: props.appearance.alarmName } : {}),
   };
   const alarm = new Alarm(scope, id, alarmProps);
+  applyAlarmTags(alarm, props.appearance.alarmTags);
   attachAlarmActions(alarm, props.alarmTopic);
   return alarm;
 };
@@ -166,6 +276,7 @@ const createMetricAlarm = (
  * @param id - Construct id.
  * @param metric - Sum metric to alarm.
  * @param alarmConfig - Resolved shared settings.
+ * @param appearance - Resolved name, description, and tags.
  * @param alarmTopic - Optional SNS topic.
  * @returns Alarm configured for a failure sum.
  */
@@ -174,6 +285,7 @@ const createSumAlarm = (
   id: string,
   metric: IMetric,
   alarmConfig: ResolvedAlarmConfig,
+  appearance: ResolvedAlarmAppearance,
   alarmTopic?: ITopic,
 ): Alarm => createMetricAlarm(scope, id, {
   metric,
@@ -181,6 +293,7 @@ const createSumAlarm = (
   evaluationPeriods: alarmConfig.evaluationPeriods,
   treatMissingData: alarmConfig.treatMissingData,
   alarmTopic,
+  appearance,
 });
 
 /**
@@ -214,6 +327,7 @@ const createLambdaPlatformMetric = (
  * @param logGroup - Log group the filter reads.
  * @param filter - Log pattern and custom metric names.
  * @param alarmConfig - Resolved alarm settings.
+ * @param identityContext - Shared name, description, and tag inputs.
  * @param alarmTopic - Optional topic attached to the alarm.
  * @returns Filter id and its alarm.
  */
@@ -222,6 +336,7 @@ const createLogFilterAlarm = (
   logGroup: ILogGroup,
   filter: LogFailureFilter,
   alarmConfig: ResolvedAlarmConfig,
+  identityContext: AlarmIdentityContext,
   alarmTopic?: ITopic,
 ): LogFailureAlarm => {
   const metricFilter = new MetricFilter(scope, `${filter.id}Metric`, {
@@ -240,6 +355,15 @@ const createLogFilterAlarm = (
       statistic: FAILURE_ALARM_STATISTIC,
     }),
     alarmConfig,
+    resolveAlarmAppearance(
+      identityContext,
+      filter.id,
+      defaultLogFilterAlarmDescription(filter, identityContext.functionName),
+      {
+        alarmName: filter.alarmName,
+        alarmDescription: filter.alarmDescription,
+      },
+    ),
     alarmTopic,
   );
 
@@ -253,6 +377,7 @@ const createLogFilterAlarm = (
  * @param lambdaFunction - Function to monitor.
  * @param alarmConfig - Resolved shared settings.
  * @param platformMetrics - Opt-in flags and IteratorAge threshold.
+ * @param identityContext - Shared name, description, and tag inputs.
  * @param alarmTopic - Optional SNS topic.
  * @returns Created opt-in alarms (undefined when the flag is off).
  */
@@ -261,6 +386,7 @@ const createOptionalPlatformAlarms = (
   lambdaFunction: IFunction,
   alarmConfig: ResolvedAlarmConfig,
   platformMetrics: PlatformMetricsOptions | undefined,
+  identityContext: AlarmIdentityContext,
   alarmTopic?: ITopic,
 ): {
   deadLetterErrorsAlarm?: Alarm;
@@ -283,6 +409,12 @@ const createOptionalPlatformAlarms = (
         FAILURE_ALARM_STATISTIC,
       ),
       alarmConfig,
+      resolveAlarmAppearance(
+        identityContext,
+        ALARM_NAME_SUFFIX.DEAD_LETTER_ERRORS,
+        defaultPlatformAlarmDescription('DeadLetterErrors', identityContext.functionName),
+        identityContext.alarmIdentity?.deadLetterErrors,
+      ),
       alarmTopic,
     );
   }
@@ -299,6 +431,12 @@ const createOptionalPlatformAlarms = (
         FAILURE_ALARM_STATISTIC,
       ),
       alarmConfig,
+      resolveAlarmAppearance(
+        identityContext,
+        ALARM_NAME_SUFFIX.DESTINATION_DELIVERY_FAILURES,
+        defaultPlatformAlarmDescription('DestinationDeliveryFailures', identityContext.functionName),
+        identityContext.alarmIdentity?.destinationDeliveryFailures,
+      ),
       alarmTopic,
     );
   }
@@ -316,6 +454,12 @@ const createOptionalPlatformAlarms = (
       evaluationPeriods: alarmConfig.evaluationPeriods,
       treatMissingData: alarmConfig.treatMissingData,
       alarmTopic,
+      appearance: resolveAlarmAppearance(
+        identityContext,
+        ALARM_NAME_SUFFIX.ITERATOR_AGE,
+        defaultPlatformAlarmDescription('IteratorAge', identityContext.functionName),
+        identityContext.alarmIdentity?.iteratorAge,
+      ),
     });
   }
 
@@ -371,17 +515,22 @@ const collectFailureAlarms = (
  *
  * @param scope - Parent construct.
  * @param childAlarms - Alarms combined with OR.
+ * @param appearance - Resolved name, description, and tags.
  * @param alarmTopic - Optional SNS topic attached to the composite alarm.
  * @returns Composite alarm for any child failure.
  */
 const createCompositeFailureAlarm = (
   scope: Construct,
   childAlarms: readonly Alarm[],
+  appearance: ResolvedAlarmAppearance,
   alarmTopic?: ITopic,
 ): CompositeAlarm => {
   const alarm = new CompositeAlarm(scope, 'LambdaFailureCompositeAlarm', {
     alarmRule: AlarmRule.anyOf(...childAlarms),
+    alarmDescription: appearance.alarmDescription,
+    ...(appearance.alarmName !== undefined ? { compositeAlarmName: appearance.alarmName } : {}),
   });
+  applyAlarmTags(alarm, appearance.alarmTags);
   attachAlarmActions(alarm, alarmTopic);
   return alarm;
 };
@@ -423,6 +572,56 @@ export interface AlarmConfig {
 }
 
 /**
+ * Optional name and description overrides for one generated alarm.
+ */
+export interface AlarmIdentity {
+  /**
+   * CloudWatch alarm name.
+   *
+   * When omitted, {@link LambdaFailureDetectorProps.alarmNamePrefix} is used
+   * when set. Otherwise CloudFormation auto-naming is kept.
+   */
+  readonly alarmName?: string;
+  /**
+   * CloudWatch alarm description.
+   *
+   * When omitted, the construct uses a default that includes the function name
+   * and the metric name or log filter id.
+   */
+  readonly alarmDescription?: string;
+}
+
+/**
+ * One tag applied to every alarm created by {@link LambdaFailureDetector}.
+ */
+export interface AlarmTag {
+  /** Tag key. */
+  readonly key: string;
+  /** Tag value. */
+  readonly value: string;
+}
+
+/**
+ * Per-alarm name and description overrides for platform and composite alarms.
+ *
+ * Log-filter overrides live on {@link LogFailureFilter}.
+ */
+export interface FailureAlarmIdentityOptions {
+  /** Overrides for the `Errors` alarm. */
+  readonly errors?: AlarmIdentity;
+  /** Overrides for the `Throttles` alarm. */
+  readonly throttles?: AlarmIdentity;
+  /** Overrides for the `DeadLetterErrors` alarm. */
+  readonly deadLetterErrors?: AlarmIdentity;
+  /** Overrides for the `DestinationDeliveryFailures` alarm. */
+  readonly destinationDeliveryFailures?: AlarmIdentity;
+  /** Overrides for the `IteratorAge` alarm. */
+  readonly iteratorAge?: AlarmIdentity;
+  /** Overrides for the composite failure alarm. */
+  readonly compositeFailure?: AlarmIdentity;
+}
+
+/**
  * One log-based failure signal for {@link LambdaFailureDetector}.
  *
  * Creates a CloudWatch Logs metric filter and an alarm on the resulting sum metric.
@@ -448,6 +647,19 @@ export interface LogFailureFilter {
   readonly metricNamespace: string;
   /** Custom metric name for the metric filter. */
   readonly metricName: string;
+  /**
+   * CloudWatch alarm name for this filter.
+   *
+   * When omitted, {@link LambdaFailureDetectorProps.alarmNamePrefix} is used
+   * when set. Otherwise CloudFormation auto-naming is kept.
+   */
+  readonly alarmName?: string;
+  /**
+   * CloudWatch alarm description for this filter.
+   *
+   * When omitted, the default includes the filter id, metric, and function name.
+   */
+  readonly alarmDescription?: string;
 }
 
 /**
@@ -543,6 +755,27 @@ export interface LambdaFailureDetectorProps {
    * @default false
    */
   readonly createCompositeFailureAlarm?: boolean;
+  /**
+   * Prefix used to name generated alarms as `{prefix}-{suffix}`.
+   *
+   * Suffixes are `Errors`, `Throttles`, `DeadLetterErrors`,
+   * `DestinationDeliveryFailures`, `IteratorAge`, each log filter `id`, and
+   * `CompositeFailure`. Per-alarm `alarmName` overrides win over this prefix.
+   * When omitted, CloudFormation auto-naming is kept.
+   */
+  readonly alarmNamePrefix?: string;
+  /**
+   * Tags applied to every alarm created by this construct, including the composite alarm.
+   *
+   * @default no tags
+   */
+  readonly alarmTags?: AlarmTag[];
+  /**
+   * Per-alarm name and description overrides for platform and composite alarms.
+   *
+   * @default construct defaults
+   */
+  readonly alarmIdentity?: FailureAlarmIdentityOptions;
 }
 
 /**
@@ -562,8 +795,10 @@ export interface LogFailureAlarm {
  * Optionally creates DeadLetterErrors, DestinationDeliveryFailures, and IteratorAge
  * alarms, plus one metric filter and alarm per {@link LogFailureFilter}.
  * Optionally creates a composite alarm that fires when any of those child alarms
- * is in ALARM. Does not create a log group or set its retention. Does not create
- * an SNS topic; pass {@link LambdaFailureDetectorProps.topic} to attach notifications.
+ * is in ALARM. Each alarm gets a default description that includes the function
+ * name and the metric or filter id. Does not create a log group or set its
+ * retention. Does not create an SNS topic; pass
+ * {@link LambdaFailureDetectorProps.topic} to attach notifications.
  */
 export class LambdaFailureDetector extends Construct {
   /** SNS topic used for alarm actions, when configured. */
@@ -597,7 +832,7 @@ export class LambdaFailureDetector extends Construct {
   /**
    * @param scope - Parent construct.
    * @param id - Construct id.
-   * @param props - SNS topic, Lambda function, optional log group and log filters, alarm settings, and composite alarm flag.
+   * @param props - SNS topic, Lambda function, optional log group and log filters, alarm settings, composite alarm flag, and alarm identity.
    * @throws Error when `logFailureFilters` is non-empty and `logGroup` is omitted.
    * @throws Error when `logFailureFilters` contains a duplicate `id`.
    */
@@ -612,6 +847,12 @@ export class LambdaFailureDetector extends Construct {
     const logGroup = requireLogGroupForFilters(props.logGroup, logFilters);
     this.logGroup = logGroup;
     const childAlarmTopic = props.createCompositeFailureAlarm ? undefined : alarmTopic;
+    const identityContext: AlarmIdentityContext = {
+      functionName: props.lambdaFunction.functionName,
+      alarmNamePrefix: props.alarmNamePrefix,
+      alarmTags: props.alarmTags ?? [],
+      alarmIdentity: props.alarmIdentity,
+    };
 
     this.lambdaErrorsAlarm = createSumAlarm(
       this,
@@ -621,6 +862,12 @@ export class LambdaFailureDetector extends Construct {
         statistic: FAILURE_ALARM_STATISTIC,
       }),
       alarmConfig,
+      resolveAlarmAppearance(
+        identityContext,
+        ALARM_NAME_SUFFIX.ERRORS,
+        defaultPlatformAlarmDescription('Errors', identityContext.functionName),
+        identityContext.alarmIdentity?.errors,
+      ),
       childAlarmTopic,
     );
 
@@ -632,6 +879,12 @@ export class LambdaFailureDetector extends Construct {
         statistic: FAILURE_ALARM_STATISTIC,
       }),
       alarmConfig,
+      resolveAlarmAppearance(
+        identityContext,
+        ALARM_NAME_SUFFIX.THROTTLES,
+        defaultPlatformAlarmDescription('Throttles', identityContext.functionName),
+        identityContext.alarmIdentity?.throttles,
+      ),
       childAlarmTopic,
     );
 
@@ -640,6 +893,7 @@ export class LambdaFailureDetector extends Construct {
       props.lambdaFunction,
       alarmConfig,
       props.platformMetrics,
+      identityContext,
       childAlarmTopic,
     );
     this.deadLetterErrorsAlarm = optionalAlarms.deadLetterErrorsAlarm;
@@ -652,6 +906,7 @@ export class LambdaFailureDetector extends Construct {
         logGroup,
         filter,
         alarmConfig,
+        identityContext,
         childAlarmTopic,
       ))
       : [];
@@ -664,6 +919,12 @@ export class LambdaFailureDetector extends Construct {
           this.lambdaThrottlesAlarm,
           optionalAlarms,
           this.logFilterAlarms,
+        ),
+        resolveAlarmAppearance(
+          identityContext,
+          ALARM_NAME_SUFFIX.COMPOSITE_FAILURE,
+          `Any Lambda failure for function ${identityContext.functionName}`,
+          identityContext.alarmIdentity?.compositeFailure,
         ),
         alarmTopic,
       )

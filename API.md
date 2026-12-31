@@ -12,8 +12,10 @@ Always creates platform `AWS/Lambda` `Errors` and `Throttles` alarms.
 Optionally creates DeadLetterErrors, DestinationDeliveryFailures, and IteratorAge
 alarms, plus one metric filter and alarm per {@link LogFailureFilter}.
 Optionally creates a composite alarm that fires when any of those child alarms
-is in ALARM. Does not create a log group or set its retention. Does not create
-an SNS topic; pass {@link LambdaFailureDetectorProps.topic} to attach notifications.
+is in ALARM. Each alarm gets a default description that includes the function
+name and the metric or filter id. Does not create a log group or set its
+retention. Does not create an SNS topic; pass
+{@link LambdaFailureDetectorProps.topic} to attach notifications.
 
 #### Initializers <a name="Initializers" id="lambda-failure-detector.LambdaFailureDetector.Initializer"></a>
 
@@ -27,7 +29,7 @@ new LambdaFailureDetector(scope: Construct, id: string, props: LambdaFailureDete
 | --- | --- | --- |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.scope">scope</a></code> | <code>constructs.Construct</code> | - Parent construct. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.id">id</a></code> | <code>string</code> | - Construct id. |
-| <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.props">props</a></code> | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps">LambdaFailureDetectorProps</a></code> | - SNS topic, Lambda function, optional log group and log filters, alarm settings, and composite alarm flag. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.props">props</a></code> | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps">LambdaFailureDetectorProps</a></code> | - SNS topic, Lambda function, optional log group and log filters, alarm settings, composite alarm flag, and alarm identity. |
 
 ---
 
@@ -51,7 +53,7 @@ Construct id.
 
 - *Type:* <a href="#lambda-failure-detector.LambdaFailureDetectorProps">LambdaFailureDetectorProps</a>
 
-SNS topic, Lambda function, optional log group and log filters, alarm settings, and composite alarm flag.
+SNS topic, Lambda function, optional log group and log filters, alarm settings, composite alarm flag, and alarm identity.
 
 ---
 
@@ -373,6 +375,201 @@ How missing datapoints are treated.
 
 ---
 
+### AlarmIdentity <a name="AlarmIdentity" id="lambda-failure-detector.AlarmIdentity"></a>
+
+Optional name and description overrides for one generated alarm.
+
+#### Initializer <a name="Initializer" id="lambda-failure-detector.AlarmIdentity.Initializer"></a>
+
+```typescript
+import { AlarmIdentity } from 'lambda-failure-detector'
+
+const alarmIdentity: AlarmIdentity = { ... }
+```
+
+#### Properties <a name="Properties" id="Properties"></a>
+
+| **Name** | **Type** | **Description** |
+| --- | --- | --- |
+| <code><a href="#lambda-failure-detector.AlarmIdentity.property.alarmDescription">alarmDescription</a></code> | <code>string</code> | CloudWatch alarm description. |
+| <code><a href="#lambda-failure-detector.AlarmIdentity.property.alarmName">alarmName</a></code> | <code>string</code> | CloudWatch alarm name. |
+
+---
+
+##### `alarmDescription`<sup>Optional</sup> <a name="alarmDescription" id="lambda-failure-detector.AlarmIdentity.property.alarmDescription"></a>
+
+```typescript
+public readonly alarmDescription: string;
+```
+
+- *Type:* string
+
+CloudWatch alarm description.
+
+When omitted, the construct uses a default that includes the function name
+and the metric name or log filter id.
+
+---
+
+##### `alarmName`<sup>Optional</sup> <a name="alarmName" id="lambda-failure-detector.AlarmIdentity.property.alarmName"></a>
+
+```typescript
+public readonly alarmName: string;
+```
+
+- *Type:* string
+
+CloudWatch alarm name.
+
+When omitted, {@link LambdaFailureDetectorProps.alarmNamePrefix} is used
+when set. Otherwise CloudFormation auto-naming is kept.
+
+---
+
+### AlarmTag <a name="AlarmTag" id="lambda-failure-detector.AlarmTag"></a>
+
+One tag applied to every alarm created by {@link LambdaFailureDetector}.
+
+#### Initializer <a name="Initializer" id="lambda-failure-detector.AlarmTag.Initializer"></a>
+
+```typescript
+import { AlarmTag } from 'lambda-failure-detector'
+
+const alarmTag: AlarmTag = { ... }
+```
+
+#### Properties <a name="Properties" id="Properties"></a>
+
+| **Name** | **Type** | **Description** |
+| --- | --- | --- |
+| <code><a href="#lambda-failure-detector.AlarmTag.property.key">key</a></code> | <code>string</code> | Tag key. |
+| <code><a href="#lambda-failure-detector.AlarmTag.property.value">value</a></code> | <code>string</code> | Tag value. |
+
+---
+
+##### `key`<sup>Required</sup> <a name="key" id="lambda-failure-detector.AlarmTag.property.key"></a>
+
+```typescript
+public readonly key: string;
+```
+
+- *Type:* string
+
+Tag key.
+
+---
+
+##### `value`<sup>Required</sup> <a name="value" id="lambda-failure-detector.AlarmTag.property.value"></a>
+
+```typescript
+public readonly value: string;
+```
+
+- *Type:* string
+
+Tag value.
+
+---
+
+### FailureAlarmIdentityOptions <a name="FailureAlarmIdentityOptions" id="lambda-failure-detector.FailureAlarmIdentityOptions"></a>
+
+Per-alarm name and description overrides for platform and composite alarms.
+
+Log-filter overrides live on {@link LogFailureFilter}.
+
+#### Initializer <a name="Initializer" id="lambda-failure-detector.FailureAlarmIdentityOptions.Initializer"></a>
+
+```typescript
+import { FailureAlarmIdentityOptions } from 'lambda-failure-detector'
+
+const failureAlarmIdentityOptions: FailureAlarmIdentityOptions = { ... }
+```
+
+#### Properties <a name="Properties" id="Properties"></a>
+
+| **Name** | **Type** | **Description** |
+| --- | --- | --- |
+| <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions.property.compositeFailure">compositeFailure</a></code> | <code><a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a></code> | Overrides for the composite failure alarm. |
+| <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions.property.deadLetterErrors">deadLetterErrors</a></code> | <code><a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a></code> | Overrides for the `DeadLetterErrors` alarm. |
+| <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions.property.destinationDeliveryFailures">destinationDeliveryFailures</a></code> | <code><a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a></code> | Overrides for the `DestinationDeliveryFailures` alarm. |
+| <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions.property.errors">errors</a></code> | <code><a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a></code> | Overrides for the `Errors` alarm. |
+| <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions.property.iteratorAge">iteratorAge</a></code> | <code><a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a></code> | Overrides for the `IteratorAge` alarm. |
+| <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions.property.throttles">throttles</a></code> | <code><a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a></code> | Overrides for the `Throttles` alarm. |
+
+---
+
+##### `compositeFailure`<sup>Optional</sup> <a name="compositeFailure" id="lambda-failure-detector.FailureAlarmIdentityOptions.property.compositeFailure"></a>
+
+```typescript
+public readonly compositeFailure: AlarmIdentity;
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a>
+
+Overrides for the composite failure alarm.
+
+---
+
+##### `deadLetterErrors`<sup>Optional</sup> <a name="deadLetterErrors" id="lambda-failure-detector.FailureAlarmIdentityOptions.property.deadLetterErrors"></a>
+
+```typescript
+public readonly deadLetterErrors: AlarmIdentity;
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a>
+
+Overrides for the `DeadLetterErrors` alarm.
+
+---
+
+##### `destinationDeliveryFailures`<sup>Optional</sup> <a name="destinationDeliveryFailures" id="lambda-failure-detector.FailureAlarmIdentityOptions.property.destinationDeliveryFailures"></a>
+
+```typescript
+public readonly destinationDeliveryFailures: AlarmIdentity;
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a>
+
+Overrides for the `DestinationDeliveryFailures` alarm.
+
+---
+
+##### `errors`<sup>Optional</sup> <a name="errors" id="lambda-failure-detector.FailureAlarmIdentityOptions.property.errors"></a>
+
+```typescript
+public readonly errors: AlarmIdentity;
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a>
+
+Overrides for the `Errors` alarm.
+
+---
+
+##### `iteratorAge`<sup>Optional</sup> <a name="iteratorAge" id="lambda-failure-detector.FailureAlarmIdentityOptions.property.iteratorAge"></a>
+
+```typescript
+public readonly iteratorAge: AlarmIdentity;
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a>
+
+Overrides for the `IteratorAge` alarm.
+
+---
+
+##### `throttles`<sup>Optional</sup> <a name="throttles" id="lambda-failure-detector.FailureAlarmIdentityOptions.property.throttles"></a>
+
+```typescript
+public readonly throttles: AlarmIdentity;
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmIdentity">AlarmIdentity</a>
+
+Overrides for the `Throttles` alarm.
+
+---
+
 ### LambdaFailureDetectorProps <a name="LambdaFailureDetectorProps" id="lambda-failure-detector.LambdaFailureDetectorProps"></a>
 
 Props for {@link LambdaFailureDetector}.
@@ -391,6 +588,9 @@ const lambdaFailureDetectorProps: LambdaFailureDetectorProps = { ... }
 | --- | --- | --- |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.lambdaFunction">lambdaFunction</a></code> | <code>aws-cdk-lib.aws_lambda.IFunction</code> | Lambda function whose platform failure metrics are alarmed. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.alarmConfig">alarmConfig</a></code> | <code><a href="#lambda-failure-detector.AlarmConfig">AlarmConfig</a></code> | Shared CloudWatch alarm settings for failure alarms. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.alarmIdentity">alarmIdentity</a></code> | <code><a href="#lambda-failure-detector.FailureAlarmIdentityOptions">FailureAlarmIdentityOptions</a></code> | Per-alarm name and description overrides for platform and composite alarms. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.alarmNamePrefix">alarmNamePrefix</a></code> | <code>string</code> | Prefix used to name generated alarms as `{prefix}-{suffix}`. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.alarmTags">alarmTags</a></code> | <code><a href="#lambda-failure-detector.AlarmTag">AlarmTag</a>[]</code> | Tags applied to every alarm created by this construct, including the composite alarm. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.createCompositeFailureAlarm">createCompositeFailureAlarm</a></code> | <code>boolean</code> | Create one composite alarm that fires when any child failure alarm is in ALARM. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.logFailureFilters">logFailureFilters</a></code> | <code><a href="#lambda-failure-detector.LogFailureFilter">LogFailureFilter</a>[]</code> | Log-based failure filters. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.logGroup">logGroup</a></code> | <code>aws-cdk-lib.aws_logs.ILogGroup</code> | Log group read by {@link LambdaFailureDetectorProps.logFailureFilters}. |
@@ -425,6 +625,49 @@ Shared CloudWatch alarm settings for failure alarms.
 Applies to sum metrics (`Errors`, `Throttles`, opt-in counts, and log filters).
 IteratorAge uses `period` / `evaluationPeriods` / `treatMissingData` from this
 config, but its threshold comes from {@link PlatformMetricsOptions.iteratorAgeThreshold}.
+
+---
+
+##### `alarmIdentity`<sup>Optional</sup> <a name="alarmIdentity" id="lambda-failure-detector.LambdaFailureDetectorProps.property.alarmIdentity"></a>
+
+```typescript
+public readonly alarmIdentity: FailureAlarmIdentityOptions;
+```
+
+- *Type:* <a href="#lambda-failure-detector.FailureAlarmIdentityOptions">FailureAlarmIdentityOptions</a>
+- *Default:* construct defaults
+
+Per-alarm name and description overrides for platform and composite alarms.
+
+---
+
+##### `alarmNamePrefix`<sup>Optional</sup> <a name="alarmNamePrefix" id="lambda-failure-detector.LambdaFailureDetectorProps.property.alarmNamePrefix"></a>
+
+```typescript
+public readonly alarmNamePrefix: string;
+```
+
+- *Type:* string
+
+Prefix used to name generated alarms as `{prefix}-{suffix}`.
+
+Suffixes are `Errors`, `Throttles`, `DeadLetterErrors`,
+`DestinationDeliveryFailures`, `IteratorAge`, each log filter `id`, and
+`CompositeFailure`. Per-alarm `alarmName` overrides win over this prefix.
+When omitted, CloudFormation auto-naming is kept.
+
+---
+
+##### `alarmTags`<sup>Optional</sup> <a name="alarmTags" id="lambda-failure-detector.LambdaFailureDetectorProps.property.alarmTags"></a>
+
+```typescript
+public readonly alarmTags: AlarmTag[];
+```
+
+- *Type:* <a href="#lambda-failure-detector.AlarmTag">AlarmTag</a>[]
+- *Default:* no tags
+
+Tags applied to every alarm created by this construct, including the composite alarm.
 
 ---
 
@@ -573,6 +816,8 @@ const logFailureFilter: LogFailureFilter = { ... }
 | <code><a href="#lambda-failure-detector.LogFailureFilter.property.id">id</a></code> | <code>string</code> | Stable id used as the MetricFilter / Alarm construct id prefix (e.g. `InstanceStatusFailure` → `InstanceStatusFailureMetric`). |
 | <code><a href="#lambda-failure-detector.LogFailureFilter.property.metricName">metricName</a></code> | <code>string</code> | Custom metric name for the metric filter. |
 | <code><a href="#lambda-failure-detector.LogFailureFilter.property.metricNamespace">metricNamespace</a></code> | <code>string</code> | Custom metric namespace for the metric filter. |
+| <code><a href="#lambda-failure-detector.LogFailureFilter.property.alarmDescription">alarmDescription</a></code> | <code>string</code> | CloudWatch alarm description for this filter. |
+| <code><a href="#lambda-failure-detector.LogFailureFilter.property.alarmName">alarmName</a></code> | <code>string</code> | CloudWatch alarm name for this filter. |
 
 ---
 
@@ -633,6 +878,35 @@ public readonly metricNamespace: string;
 - *Type:* string
 
 Custom metric namespace for the metric filter.
+
+---
+
+##### `alarmDescription`<sup>Optional</sup> <a name="alarmDescription" id="lambda-failure-detector.LogFailureFilter.property.alarmDescription"></a>
+
+```typescript
+public readonly alarmDescription: string;
+```
+
+- *Type:* string
+
+CloudWatch alarm description for this filter.
+
+When omitted, the default includes the filter id, metric, and function name.
+
+---
+
+##### `alarmName`<sup>Optional</sup> <a name="alarmName" id="lambda-failure-detector.LogFailureFilter.property.alarmName"></a>
+
+```typescript
+public readonly alarmName: string;
+```
+
+- *Type:* string
+
+CloudWatch alarm name for this filter.
+
+When omitted, {@link LambdaFailureDetectorProps.alarmNamePrefix} is used
+when set. Otherwise CloudFormation auto-naming is kept.
 
 ---
 

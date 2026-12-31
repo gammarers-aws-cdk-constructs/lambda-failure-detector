@@ -64,6 +64,9 @@ interface AlarmProperties {
   readonly Period?: unknown;
   readonly Statistic?: unknown;
   readonly AlarmActions?: readonly unknown[];
+  readonly AlarmName?: unknown;
+  readonly AlarmDescription?: unknown;
+  readonly Tags?: unknown;
 }
 
 interface AlarmResource {
@@ -74,6 +77,9 @@ interface AlarmResource {
 interface CompositeAlarmProperties {
   readonly AlarmRule?: unknown;
   readonly AlarmActions?: readonly unknown[];
+  readonly AlarmName?: unknown;
+  readonly AlarmDescription?: unknown;
+  readonly Tags?: unknown;
 }
 
 interface CompositeAlarmResource {
@@ -115,6 +121,9 @@ const readAlarmProperties = (value: unknown): AlarmProperties => {
     Period: value.Period,
     Statistic: value.Statistic,
     AlarmActions: readUnknownArray(value.AlarmActions),
+    AlarmName: value.AlarmName,
+    AlarmDescription: value.AlarmDescription,
+    Tags: value.Tags,
   };
 };
 
@@ -150,7 +159,33 @@ const readCompositeAlarmProperties = (value: unknown): CompositeAlarmProperties 
   return {
     AlarmRule: value.AlarmRule,
     AlarmActions: readUnknownArray(value.AlarmActions),
+    AlarmName: value.AlarmName,
+    AlarmDescription: value.AlarmDescription,
+    Tags: value.Tags,
   };
+};
+
+/**
+ * Flattens a CloudFormation string that may be emitted as Fn::Join.
+ *
+ * @param value - AlarmRule or AlarmDescription from the synthesized template.
+ * @returns Text with token references replaced by a placeholder.
+ */
+const flattenTemplateString = (value: unknown): string => {
+  if (typeof value === 'string') {
+    return value;
+  }
+
+  if (!isRecord(value) || !Array.isArray(value['Fn::Join'])) {
+    throw new Error('CloudWatch template string was not a string or Fn::Join.');
+  }
+
+  const join = value['Fn::Join'];
+  if (join.length !== 2 || !Array.isArray(join[1])) {
+    throw new Error('CloudWatch template string Fn::Join was malformed.');
+  }
+
+  return join[1].map((part) => (typeof part === 'string' ? part : 'TOKEN')).join('');
 };
 
 /**
@@ -257,8 +292,12 @@ describe('LambdaFailureDetector', () => {
     const throttles = findAlarmByMetricName(template, 'Throttles');
     expect(errors.AlarmActions).toBeUndefined();
     expect(errors.Namespace).toBe('AWS/Lambda');
+    expect(errors.AlarmName).toBeUndefined();
+    expect(flattenTemplateString(errors.AlarmDescription)).toBe('Lambda Errors for function TOKEN');
     expect(throttles.AlarmActions).toBeUndefined();
     expect(throttles.Namespace).toBe('AWS/Lambda');
+    expect(throttles.AlarmName).toBeUndefined();
+    expect(flattenTemplateString(throttles.AlarmDescription)).toBe('Lambda Throttles for function TOKEN');
     expect(detector.lambdaErrorsAlarm).toBeDefined();
     expect(detector.lambdaThrottlesAlarm).toBeDefined();
   });
@@ -299,6 +338,10 @@ describe('LambdaFailureDetector', () => {
     for (const alarm of alarms) {
       expect(alarm.Properties.AlarmActions).toHaveLength(1);
     }
+
+    expect(flattenTemplateString(findAlarmByMetricName(template, 'ResourceWaitFailed').AlarmDescription)).toBe(
+      'Log filter ResourceWaitFailed (App/Lambda/ResourceWaitFailed) for function TOKEN',
+    );
   });
 
   it('passes a JSON field filter pattern through without wrapping it', () => {
@@ -500,6 +543,78 @@ describe('LambdaFailureDetector', () => {
       '(ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF"))',
     );
   });
+
+  it('sets default descriptions and optional names, overrides, and tags', () => {
+    const { stack, fn, logGroup } = createFixture();
+
+    new LambdaFailureDetector(stack, 'Detector', {
+      lambdaFunction: fn,
+      logGroup,
+      logFailureFilters: [
+        {
+          ...RESOURCE_WAIT_FAILED,
+          alarmName: 'custom-log-alarm',
+          alarmDescription: 'custom log description',
+        },
+      ],
+      platformMetrics: {
+        deadLetterErrors: true,
+        destinationDeliveryFailures: true,
+        iteratorAge: true,
+      },
+      createCompositeFailureAlarm: true,
+      alarmNamePrefix: 'orders',
+      alarmTags: [
+        { key: 'service', value: 'orders' },
+      ],
+      alarmIdentity: {
+        errors: {
+          alarmName: 'custom-errors',
+          alarmDescription: 'custom errors description',
+        },
+        destinationDeliveryFailures: {
+          alarmName: 'custom-destination',
+        },
+        iteratorAge: {
+          alarmDescription: 'custom iterator description',
+        },
+        compositeFailure: {
+          alarmDescription: 'custom composite description',
+        },
+      },
+    });
+
+    const template = Template.fromStack(stack);
+    const errors = findAlarmByMetricName(template, 'Errors');
+    const throttles = findAlarmByMetricName(template, 'Throttles');
+    const deadLetterErrors = findAlarmByMetricName(template, 'DeadLetterErrors');
+    const destinationDeliveryFailures = findAlarmByMetricName(template, 'DestinationDeliveryFailures');
+    const iteratorAge = findAlarmByMetricName(template, 'IteratorAge');
+    const logAlarm = findAlarmByMetricName(template, 'ResourceWaitFailed');
+    const composite = readCompositeAlarmResources(template)[0];
+
+    expect(errors.AlarmName).toBe('custom-errors');
+    expect(errors.AlarmDescription).toBe('custom errors description');
+    expect(throttles.AlarmName).toBe('orders-Throttles');
+    expect(flattenTemplateString(throttles.AlarmDescription)).toBe('Lambda Throttles for function TOKEN');
+    expect(deadLetterErrors.AlarmName).toBe('orders-DeadLetterErrors');
+    expect(destinationDeliveryFailures.AlarmName).toBe('custom-destination');
+    expect(iteratorAge.AlarmDescription).toBe('custom iterator description');
+    expect(iteratorAge.AlarmName).toBe('orders-IteratorAge');
+    expect(logAlarm.AlarmName).toBe('custom-log-alarm');
+    expect(logAlarm.AlarmDescription).toBe('custom log description');
+    expect(composite.Properties.AlarmName).toBe('orders-CompositeFailure');
+    expect(composite.Properties.AlarmDescription).toBe('custom composite description');
+
+    for (const alarm of [errors, throttles, deadLetterErrors, destinationDeliveryFailures, iteratorAge, logAlarm]) {
+      expect(alarm.Tags).toEqual(expect.arrayContaining([
+        { Key: 'service', Value: 'orders' },
+      ]));
+    }
+    expect(composite.Properties.Tags).toEqual(expect.arrayContaining([
+      { Key: 'service', Value: 'orders' },
+    ]));
+  });
 });
 
 interface SynthesisSnapshotCase {
@@ -562,6 +677,19 @@ const SYNTHESIS_SNAPSHOT_CASES: readonly SynthesisSnapshotCase[] = [
       logGroup,
       logFailureFilters: [RESOURCE_WAIT_FAILED],
       createCompositeFailureAlarm: true,
+    }),
+  },
+  {
+    name: 'alarm identity prefix and tags',
+    createProps: ({ fn, logGroup }) => ({
+      lambdaFunction: fn,
+      logGroup,
+      logFailureFilters: [RESOURCE_WAIT_FAILED],
+      createCompositeFailureAlarm: true,
+      alarmNamePrefix: 'orders',
+      alarmTags: [
+        { key: 'service', value: 'orders' },
+      ],
     }),
   },
 ];

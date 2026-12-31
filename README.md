@@ -16,6 +16,7 @@ Creates Amazon CloudWatch alarms for an AWS Lambda function. The construct alarm
 - Optional log metric filters and alarms for any CloudWatch Logs filter pattern, including JSON field comparisons
 - Optional shared alarm config for threshold, period, evaluation periods, and missing-data handling
 - Optional composite alarm that fires when any child failure alarm is in ALARM
+- Default alarm descriptions that include the function name and the metric or log filter id, with optional name, description, and tag overrides
 - Optional notifications through an existing SNS topic
 
 ## How it works
@@ -27,7 +28,8 @@ Creates Amazon CloudWatch alarms for an AWS Lambda function. The construct alarm
 5. When you pass `alarmConfig`, failure sum alarms use those settings. Defaults are threshold 1, period 5 minutes, evaluationPeriods 1, and treatMissingData `NOT_BREACHING`.
 6. IteratorAge uses the same period and evaluation settings from `alarmConfig`, but its threshold comes from `platformMetrics.iteratorAgeThreshold` (default 60000 ms).
 7. When you set `createCompositeFailureAlarm`, the construct adds one composite alarm that enters ALARM when any child failure alarm does. Child alarms stay for diagnosis.
-8. When you pass `topic`, every alarm, including log failure filters, notifies that topic. When `createCompositeFailureAlarm` is true, the topic attaches to the composite alarm only. When you omit the topic, the alarms remain and have no SNS action. The construct does not create a topic.
+8. Each alarm gets a default description that includes the function name and the metric name or log filter id. Alarm names stay CloudFormation auto-named unless you set `alarmNamePrefix` or a per-alarm `alarmName`. `alarmTags` apply to every alarm this construct creates.
+9. When you pass `topic`, every alarm, including log failure filters, notifies that topic. When `createCompositeFailureAlarm` is true, the topic attaches to the composite alarm only. When you omit the topic, the alarms remain and have no SNS action. The construct does not create a topic.
 
 ## Installation
 
@@ -92,7 +94,7 @@ Deploy checklist:
 1. Install this package and peers (`aws-cdk-lib`, `constructs`) in your CDK app.
 2. From the CDK app: `npx cdk deploy ExampleStack`
 
-To alarm on a log line and notify an existing topic, pass `topic`, `logGroup`, and `logFailureFilters`. Create the log group yourself and set its retention there. Omitting `logGroup` when `logFailureFilters` is set fails synthesis. Pass `alarmConfig` when the default threshold or evaluation window needs tuning. Set `createCompositeFailureAlarm` when one notification should cover any child failure. Create the construct only when failure detection should be on.
+To alarm on a log line and notify an existing topic, pass `topic`, `logGroup`, and `logFailureFilters`. Create the log group yourself and set its retention there. Omitting `logGroup` when `logFailureFilters` is set fails synthesis. Pass `alarmConfig` when the default threshold or evaluation window needs tuning. Set `createCompositeFailureAlarm` when one notification should cover any child failure. Set `alarmNamePrefix` or `alarmTags` when the generated alarms need stable names or tags. Create the construct only when failure detection should be on.
 
 ```ts
 import { Duration } from 'aws-cdk-lib';
@@ -131,6 +133,10 @@ new LambdaFailureDetector(this, 'FailureDetector', {
     treatMissingData: TreatMissingData.BREACHING,
   },
   createCompositeFailureAlarm: true,
+  alarmNamePrefix: 'orders',
+  alarmTags: [
+    { key: 'service', value: 'orders' },
+  ],
 });
 ```
 
@@ -147,6 +153,9 @@ new LambdaFailureDetector(this, 'FailureDetector', {
 | `alarmConfig` | `AlarmConfig` | no | Shared settings for failure alarms. Default: threshold 1, period 5 minutes, evaluationPeriods 1, treatMissingData `NOT_BREACHING`. |
 | `platformMetrics` | `PlatformMetricsOptions` | no | Opt-in platform metrics beyond `Errors` and `Throttles`. Default: no additional platform metric alarms. |
 | `createCompositeFailureAlarm` | `boolean` | no | Create one composite alarm that fires when any child failure alarm is in ALARM. Default: false. |
+| `alarmNamePrefix` | `string` | no | Prefix for generated alarm names as `{prefix}-{suffix}`. Default: CloudFormation auto-naming. |
+| `alarmTags` | `AlarmTag[]` | no | Tags applied to every alarm this construct creates. Default: no tags. |
+| `alarmIdentity` | `FailureAlarmIdentityOptions` | no | Per-alarm name and description overrides for platform and composite alarms. Default: construct defaults. |
 
 ### AlarmConfig
 
@@ -174,6 +183,33 @@ new LambdaFailureDetector(this, 'FailureDetector', {
 | `filterPattern` | `logs.IFilterPattern` | yes | CloudWatch Logs filter pattern. Passed through to the metric filter. |
 | `metricNamespace` | `string` | yes | Custom metric namespace for the metric filter. |
 | `metricName` | `string` | yes | Custom metric name for the metric filter. |
+| `alarmName` | `string` | no | Alarm name for this filter. Overrides `alarmNamePrefix`. Default: prefix or CloudFormation auto-naming. |
+| `alarmDescription` | `string` | no | Alarm description for this filter. Default: filter id, metric, and function name. |
+
+### AlarmIdentity
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `alarmName` | `string` | no | CloudWatch alarm name. Overrides `alarmNamePrefix`. |
+| `alarmDescription` | `string` | no | CloudWatch alarm description. Default: function name and metric or filter id. |
+
+### AlarmTag
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key` | `string` | yes | Tag key. |
+| `value` | `string` | yes | Tag value. |
+
+### FailureAlarmIdentityOptions
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `errors` | `AlarmIdentity` | no | Overrides for the `Errors` alarm. |
+| `throttles` | `AlarmIdentity` | no | Overrides for the `Throttles` alarm. |
+| `deadLetterErrors` | `AlarmIdentity` | no | Overrides for the `DeadLetterErrors` alarm. |
+| `destinationDeliveryFailures` | `AlarmIdentity` | no | Overrides for the `DestinationDeliveryFailures` alarm. |
+| `iteratorAge` | `AlarmIdentity` | no | Overrides for the `IteratorAge` alarm. |
+| `compositeFailure` | `AlarmIdentity` | no | Overrides for the composite failure alarm. |
 
 ## API
 
