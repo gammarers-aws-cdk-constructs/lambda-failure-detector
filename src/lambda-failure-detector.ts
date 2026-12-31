@@ -249,8 +249,9 @@ const attachAlarmActions = (alarm: AlarmBase, alarmTopic?: ITopic): void => {
  * Creates a CloudWatch alarm for a metric at or above the given threshold.
  *
  * `aws-cdk-lib` 2.232.0 types `CreateAlarmOptionsBase` as an empty export, so
- * `evaluationPeriods` and `treatMissingData` are absent from `AlarmProps`.
- * The alarm construct still forwards both properties to `CfnAlarm`.
+ * `evaluationPeriods`, `treatMissingData`, `alarmDescription`, and `alarmName`
+ * are absent from `AlarmProps`. The alarm construct still forwards those
+ * properties to `CfnAlarm`.
  *
  * @param scope - Parent construct.
  * @param id - Construct id.
