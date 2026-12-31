@@ -15,6 +15,7 @@ Creates Amazon CloudWatch alarms for an AWS Lambda function. The construct alarm
 - Optional platform alarms for `DeadLetterErrors`, `DestinationDeliveryFailures`, and stream `IteratorAge`
 - Optional log metric filters and alarms for any CloudWatch Logs filter pattern, including JSON field comparisons
 - Optional shared alarm config for threshold, period, evaluation periods, and missing-data handling
+- Optional composite alarm that fires when any child failure alarm is in ALARM
 - Optional notifications through an existing SNS topic
 
 ## How it works
@@ -25,7 +26,8 @@ Creates Amazon CloudWatch alarms for an AWS Lambda function. The construct alarm
 4. For each entry in `logFailureFilters`, the construct adds a metric filter on `logGroup` and an alarm on the filter's sum. Omitting `logGroup` when filters are set fails synthesis. Each filter `id` must be unique; a duplicate fails synthesis.
 5. When you pass `alarmConfig`, failure sum alarms use those settings. Defaults are threshold 1, period 5 minutes, evaluationPeriods 1, and treatMissingData `NOT_BREACHING`.
 6. IteratorAge uses the same period and evaluation settings from `alarmConfig`, but its threshold comes from `platformMetrics.iteratorAgeThreshold` (default 60000 ms).
-7. When you pass `topic`, every alarm, including log failure filters, notifies that topic. When you omit the topic, the alarms remain and have no SNS action. The construct does not create a topic.
+7. When you set `createCompositeFailureAlarm`, the construct adds one composite alarm that enters ALARM when any child failure alarm does. Child alarms stay for diagnosis.
+8. When you pass `topic`, every alarm, including log failure filters, notifies that topic. When `createCompositeFailureAlarm` is true, the topic attaches to the composite alarm only. When you omit the topic, the alarms remain and have no SNS action. The construct does not create a topic.
 
 ## Installation
 
@@ -90,7 +92,7 @@ Deploy checklist:
 1. Install this package and peers (`aws-cdk-lib`, `constructs`) in your CDK app.
 2. From the CDK app: `npx cdk deploy ExampleStack`
 
-To alarm on a log line and notify an existing topic, pass `topic`, `logGroup`, and `logFailureFilters`. Create the log group yourself and set its retention there. Omitting `logGroup` when `logFailureFilters` is set fails synthesis. Pass `alarmConfig` when the default threshold or evaluation window needs tuning. Create the construct only when failure detection should be on.
+To alarm on a log line and notify an existing topic, pass `topic`, `logGroup`, and `logFailureFilters`. Create the log group yourself and set its retention there. Omitting `logGroup` when `logFailureFilters` is set fails synthesis. Pass `alarmConfig` when the default threshold or evaluation window needs tuning. Set `createCompositeFailureAlarm` when one notification should cover any child failure. Create the construct only when failure detection should be on.
 
 ```ts
 import { Duration } from 'aws-cdk-lib';
@@ -128,6 +130,7 @@ new LambdaFailureDetector(this, 'FailureDetector', {
     evaluationPeriods: 2,
     treatMissingData: TreatMissingData.BREACHING,
   },
+  createCompositeFailureAlarm: true,
 });
 ```
 
@@ -137,12 +140,13 @@ new LambdaFailureDetector(this, 'FailureDetector', {
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
-| `topic` | `sns.ITopic` | no | SNS topic for every alarm action, including log failure filters. When omitted, alarms have no SNS actions. |
+| `topic` | `sns.ITopic` | no | SNS topic for alarm actions, including log failure filters. When omitted, alarms have no SNS actions. When `createCompositeFailureAlarm` is true, the topic attaches to the composite alarm only. |
 | `lambdaFunction` | `lambda.IFunction` | yes | Lambda function whose platform failure metrics are alarmed. |
 | `logGroup` | `logs.ILogGroup` | no | Log group for `logFailureFilters`. Required when `logFailureFilters` is non-empty. The construct does not create a log group or set retention. |
 | `logFailureFilters` | `LogFailureFilter[]` | no | Log-based failure filters. Default: no log-based alarms. Each `id` must be unique. |
 | `alarmConfig` | `AlarmConfig` | no | Shared settings for failure alarms. Default: threshold 1, period 5 minutes, evaluationPeriods 1, treatMissingData `NOT_BREACHING`. |
 | `platformMetrics` | `PlatformMetricsOptions` | no | Opt-in platform metrics beyond `Errors` and `Throttles`. Default: no additional platform metric alarms. |
+| `createCompositeFailureAlarm` | `boolean` | no | Create one composite alarm that fires when any child failure alarm is in ALARM. Default: false. |
 
 ### AlarmConfig
 

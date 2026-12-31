@@ -1,9 +1,12 @@
 import { Duration } from 'aws-cdk-lib';
 import {
   Alarm,
+  AlarmRule,
   ComparisonOperator,
+  CompositeAlarm,
   Metric,
   TreatMissingData,
+  type AlarmBase,
   type IMetric,
 } from 'aws-cdk-lib/aws-cloudwatch';
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
@@ -119,7 +122,7 @@ const requireLogGroupForFilters = (
  * @param alarm - Alarm that should notify the topic.
  * @param alarmTopic - Topic to attach. Omitted topics leave the alarm without an SNS action.
  */
-const attachAlarmActions = (alarm: Alarm, alarmTopic?: ITopic): void => {
+const attachAlarmActions = (alarm: AlarmBase, alarmTopic?: ITopic): void => {
   if (!alarmTopic) {
     return;
   }
@@ -324,6 +327,66 @@ const createOptionalPlatformAlarms = (
 };
 
 /**
+ * Collects every child alarm that the composite failure alarm should OR together.
+ *
+ * @param lambdaErrorsAlarm - Always-on Errors alarm.
+ * @param lambdaThrottlesAlarm - Always-on Throttles alarm.
+ * @param optionalAlarms - Opt-in platform alarms.
+ * @param logFilterAlarms - One alarm per log filter.
+ * @returns Child alarms in a stable order for {@link AlarmRule.anyOf}.
+ */
+const collectFailureAlarms = (
+  lambdaErrorsAlarm: Alarm,
+  lambdaThrottlesAlarm: Alarm,
+  optionalAlarms: {
+    deadLetterErrorsAlarm?: Alarm;
+    destinationDeliveryFailuresAlarm?: Alarm;
+    iteratorAgeAlarm?: Alarm;
+  },
+  logFilterAlarms: readonly LogFailureAlarm[],
+): Alarm[] => {
+  const alarms: Alarm[] = [lambdaErrorsAlarm, lambdaThrottlesAlarm];
+
+  if (optionalAlarms.deadLetterErrorsAlarm) {
+    alarms.push(optionalAlarms.deadLetterErrorsAlarm);
+  }
+
+  if (optionalAlarms.destinationDeliveryFailuresAlarm) {
+    alarms.push(optionalAlarms.destinationDeliveryFailuresAlarm);
+  }
+
+  if (optionalAlarms.iteratorAgeAlarm) {
+    alarms.push(optionalAlarms.iteratorAgeAlarm);
+  }
+
+  for (const entry of logFilterAlarms) {
+    alarms.push(entry.alarm);
+  }
+
+  return alarms;
+};
+
+/**
+ * Creates a composite alarm that enters ALARM when any child failure alarm does.
+ *
+ * @param scope - Parent construct.
+ * @param childAlarms - Alarms combined with OR.
+ * @param alarmTopic - Optional SNS topic attached to the composite alarm.
+ * @returns Composite alarm for any child failure.
+ */
+const createCompositeFailureAlarm = (
+  scope: Construct,
+  childAlarms: readonly Alarm[],
+  alarmTopic?: ITopic,
+): CompositeAlarm => {
+  const alarm = new CompositeAlarm(scope, 'LambdaFailureCompositeAlarm', {
+    alarmRule: AlarmRule.anyOf(...childAlarms),
+  });
+  attachAlarmActions(alarm, alarmTopic);
+  return alarm;
+};
+
+/**
  * CloudWatch alarm settings for failure metrics.
  *
  * Omitted fields keep the construct defaults
@@ -430,10 +493,12 @@ export interface PlatformMetricsOptions {
  */
 export interface LambdaFailureDetectorProps {
   /**
-   * SNS topic for every alarm action, including log failure filters.
+   * SNS topic for alarm actions, including log failure filters.
    *
    * When omitted, alarms are created without SNS actions.
    * The construct does not create a topic.
+   * When {@link LambdaFailureDetectorProps.createCompositeFailureAlarm} is true,
+   * the topic is attached to the composite alarm only.
    */
   readonly topic?: ITopic;
   /** Lambda function whose platform failure metrics are alarmed. */
@@ -469,6 +534,15 @@ export interface LambdaFailureDetectorProps {
    * @default no additional platform metric alarms
    */
   readonly platformMetrics?: PlatformMetricsOptions;
+  /**
+   * Create one composite alarm that fires when any child failure alarm is in ALARM.
+   *
+   * Child alarms stay in place for diagnosis. When {@link LambdaFailureDetectorProps.topic}
+   * is set, SNS actions attach to the composite alarm only.
+   *
+   * @default false
+   */
+  readonly createCompositeFailureAlarm?: boolean;
 }
 
 /**
@@ -487,8 +561,9 @@ export interface LogFailureAlarm {
  * Always creates platform `AWS/Lambda` `Errors` and `Throttles` alarms.
  * Optionally creates DeadLetterErrors, DestinationDeliveryFailures, and IteratorAge
  * alarms, plus one metric filter and alarm per {@link LogFailureFilter}.
- * Does not create a log group or set its retention. Does not create an SNS topic;
- * pass {@link LambdaFailureDetectorProps.topic} to attach notifications.
+ * Optionally creates a composite alarm that fires when any of those child alarms
+ * is in ALARM. Does not create a log group or set its retention. Does not create
+ * an SNS topic; pass {@link LambdaFailureDetectorProps.topic} to attach notifications.
  */
 export class LambdaFailureDetector extends Construct {
   /** SNS topic used for alarm actions, when configured. */
@@ -514,11 +589,15 @@ export class LambdaFailureDetector extends Construct {
    * {@link LambdaFailureDetectorProps.logFailureFilters}.
    */
   public readonly logFilterAlarms: LogFailureAlarm[];
+  /**
+   * Composite alarm that fires when any child failure alarm is in ALARM, when opted in.
+   */
+  public readonly compositeFailureAlarm?: CompositeAlarm;
 
   /**
    * @param scope - Parent construct.
    * @param id - Construct id.
-   * @param props - SNS topic, Lambda function, optional log group and log filters, and alarm settings.
+   * @param props - SNS topic, Lambda function, optional log group and log filters, alarm settings, and composite alarm flag.
    * @throws Error when `logFailureFilters` is non-empty and `logGroup` is omitted.
    * @throws Error when `logFailureFilters` contains a duplicate `id`.
    */
@@ -532,6 +611,7 @@ export class LambdaFailureDetector extends Construct {
     ensureUniqueLogFilterIds(logFilters);
     const logGroup = requireLogGroupForFilters(props.logGroup, logFilters);
     this.logGroup = logGroup;
+    const childAlarmTopic = props.createCompositeFailureAlarm ? undefined : alarmTopic;
 
     this.lambdaErrorsAlarm = createSumAlarm(
       this,
@@ -541,7 +621,7 @@ export class LambdaFailureDetector extends Construct {
         statistic: FAILURE_ALARM_STATISTIC,
       }),
       alarmConfig,
-      alarmTopic,
+      childAlarmTopic,
     );
 
     this.lambdaThrottlesAlarm = createSumAlarm(
@@ -552,7 +632,7 @@ export class LambdaFailureDetector extends Construct {
         statistic: FAILURE_ALARM_STATISTIC,
       }),
       alarmConfig,
-      alarmTopic,
+      childAlarmTopic,
     );
 
     const optionalAlarms = createOptionalPlatformAlarms(
@@ -560,24 +640,34 @@ export class LambdaFailureDetector extends Construct {
       props.lambdaFunction,
       alarmConfig,
       props.platformMetrics,
-      alarmTopic,
+      childAlarmTopic,
     );
     this.deadLetterErrorsAlarm = optionalAlarms.deadLetterErrorsAlarm;
     this.destinationDeliveryFailuresAlarm = optionalAlarms.destinationDeliveryFailuresAlarm;
     this.iteratorAgeAlarm = optionalAlarms.iteratorAgeAlarm;
 
-    if (!logGroup) {
-      this.logFilterAlarms = [];
-      return;
-    }
+    this.logFilterAlarms = logGroup
+      ? logFilters.map((filter) => createLogFilterAlarm(
+        this,
+        logGroup,
+        filter,
+        alarmConfig,
+        childAlarmTopic,
+      ))
+      : [];
 
-    this.logFilterAlarms = logFilters.map((filter) => createLogFilterAlarm(
-      this,
-      logGroup,
-      filter,
-      alarmConfig,
-      alarmTopic,
-    ));
+    this.compositeFailureAlarm = props.createCompositeFailureAlarm
+      ? createCompositeFailureAlarm(
+        this,
+        collectFailureAlarms(
+          this.lambdaErrorsAlarm,
+          this.lambdaThrottlesAlarm,
+          optionalAlarms,
+          this.logFilterAlarms,
+        ),
+        alarmTopic,
+      )
+      : undefined;
   }
 
   /**

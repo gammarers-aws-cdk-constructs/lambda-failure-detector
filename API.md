@@ -11,8 +11,9 @@ CloudWatch failure detection for a Lambda function.
 Always creates platform `AWS/Lambda` `Errors` and `Throttles` alarms.
 Optionally creates DeadLetterErrors, DestinationDeliveryFailures, and IteratorAge
 alarms, plus one metric filter and alarm per {@link LogFailureFilter}.
-Does not create a log group or set its retention. Does not create an SNS topic;
-pass {@link LambdaFailureDetectorProps.topic} to attach notifications.
+Optionally creates a composite alarm that fires when any of those child alarms
+is in ALARM. Does not create a log group or set its retention. Does not create
+an SNS topic; pass {@link LambdaFailureDetectorProps.topic} to attach notifications.
 
 #### Initializers <a name="Initializers" id="lambda-failure-detector.LambdaFailureDetector.Initializer"></a>
 
@@ -26,7 +27,7 @@ new LambdaFailureDetector(scope: Construct, id: string, props: LambdaFailureDete
 | --- | --- | --- |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.scope">scope</a></code> | <code>constructs.Construct</code> | - Parent construct. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.id">id</a></code> | <code>string</code> | - Construct id. |
-| <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.props">props</a></code> | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps">LambdaFailureDetectorProps</a></code> | - SNS topic, Lambda function, optional log group and log filters, and alarm settings. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetector.Initializer.parameter.props">props</a></code> | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps">LambdaFailureDetectorProps</a></code> | - SNS topic, Lambda function, optional log group and log filters, alarm settings, and composite alarm flag. |
 
 ---
 
@@ -50,7 +51,7 @@ Construct id.
 
 - *Type:* <a href="#lambda-failure-detector.LambdaFailureDetectorProps">LambdaFailureDetectorProps</a>
 
-SNS topic, Lambda function, optional log group and log filters, and alarm settings.
+SNS topic, Lambda function, optional log group and log filters, alarm settings, and composite alarm flag.
 
 ---
 
@@ -158,6 +159,7 @@ Any object.
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.lambdaThrottlesAlarm">lambdaThrottlesAlarm</a></code> | <code>aws-cdk-lib.aws_cloudwatch.Alarm</code> | Fires when the Lambda `Throttles` metric is non-zero. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.logFilterAlarms">logFilterAlarms</a></code> | <code><a href="#lambda-failure-detector.LogFailureAlarm">LogFailureAlarm</a>[]</code> | Alarms for each log filter, in the same order as {@link LambdaFailureDetectorProps.logFailureFilters}. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.alarmTopic">alarmTopic</a></code> | <code>aws-cdk-lib.aws_sns.ITopic</code> | SNS topic used for alarm actions, when configured. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.compositeFailureAlarm">compositeFailureAlarm</a></code> | <code>aws-cdk-lib.aws_cloudwatch.CompositeAlarm</code> | Composite alarm that fires when any child failure alarm is in ALARM, when opted in. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.deadLetterErrorsAlarm">deadLetterErrorsAlarm</a></code> | <code>aws-cdk-lib.aws_cloudwatch.Alarm</code> | Fires when `DeadLetterErrors` is non-zero, when opted in. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.destinationDeliveryFailuresAlarm">destinationDeliveryFailuresAlarm</a></code> | <code>aws-cdk-lib.aws_cloudwatch.Alarm</code> | Fires when `DestinationDeliveryFailures` is non-zero, when opted in. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetector.property.iteratorAgeAlarm">iteratorAgeAlarm</a></code> | <code>aws-cdk-lib.aws_cloudwatch.Alarm</code> | Fires when stream `IteratorAge` reaches the configured threshold, when opted in. |
@@ -222,6 +224,18 @@ public readonly alarmTopic: ITopic;
 - *Type:* aws-cdk-lib.aws_sns.ITopic
 
 SNS topic used for alarm actions, when configured.
+
+---
+
+##### `compositeFailureAlarm`<sup>Optional</sup> <a name="compositeFailureAlarm" id="lambda-failure-detector.LambdaFailureDetector.property.compositeFailureAlarm"></a>
+
+```typescript
+public readonly compositeFailureAlarm: CompositeAlarm;
+```
+
+- *Type:* aws-cdk-lib.aws_cloudwatch.CompositeAlarm
+
+Composite alarm that fires when any child failure alarm is in ALARM, when opted in.
 
 ---
 
@@ -377,10 +391,11 @@ const lambdaFailureDetectorProps: LambdaFailureDetectorProps = { ... }
 | --- | --- | --- |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.lambdaFunction">lambdaFunction</a></code> | <code>aws-cdk-lib.aws_lambda.IFunction</code> | Lambda function whose platform failure metrics are alarmed. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.alarmConfig">alarmConfig</a></code> | <code><a href="#lambda-failure-detector.AlarmConfig">AlarmConfig</a></code> | Shared CloudWatch alarm settings for failure alarms. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.createCompositeFailureAlarm">createCompositeFailureAlarm</a></code> | <code>boolean</code> | Create one composite alarm that fires when any child failure alarm is in ALARM. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.logFailureFilters">logFailureFilters</a></code> | <code><a href="#lambda-failure-detector.LogFailureFilter">LogFailureFilter</a>[]</code> | Log-based failure filters. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.logGroup">logGroup</a></code> | <code>aws-cdk-lib.aws_logs.ILogGroup</code> | Log group read by {@link LambdaFailureDetectorProps.logFailureFilters}. |
 | <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.platformMetrics">platformMetrics</a></code> | <code><a href="#lambda-failure-detector.PlatformMetricsOptions">PlatformMetricsOptions</a></code> | Opt-in platform metrics beyond the standard `Errors` and `Throttles` alarms. |
-| <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.topic">topic</a></code> | <code>aws-cdk-lib.aws_sns.ITopic</code> | SNS topic for every alarm action, including log failure filters. |
+| <code><a href="#lambda-failure-detector.LambdaFailureDetectorProps.property.topic">topic</a></code> | <code>aws-cdk-lib.aws_sns.ITopic</code> | SNS topic for alarm actions, including log failure filters. |
 
 ---
 
@@ -410,6 +425,22 @@ Shared CloudWatch alarm settings for failure alarms.
 Applies to sum metrics (`Errors`, `Throttles`, opt-in counts, and log filters).
 IteratorAge uses `period` / `evaluationPeriods` / `treatMissingData` from this
 config, but its threshold comes from {@link PlatformMetricsOptions.iteratorAgeThreshold}.
+
+---
+
+##### `createCompositeFailureAlarm`<sup>Optional</sup> <a name="createCompositeFailureAlarm" id="lambda-failure-detector.LambdaFailureDetectorProps.property.createCompositeFailureAlarm"></a>
+
+```typescript
+public readonly createCompositeFailureAlarm: boolean;
+```
+
+- *Type:* boolean
+- *Default:* false
+
+Create one composite alarm that fires when any child failure alarm is in ALARM.
+
+Child alarms stay in place for diagnosis. When {@link LambdaFailureDetectorProps.topic}
+is set, SNS actions attach to the composite alarm only.
 
 ---
 
@@ -466,10 +497,12 @@ public readonly topic: ITopic;
 
 - *Type:* aws-cdk-lib.aws_sns.ITopic
 
-SNS topic for every alarm action, including log failure filters.
+SNS topic for alarm actions, including log failure filters.
 
 When omitted, alarms are created without SNS actions.
 The construct does not create a topic.
+When {@link LambdaFailureDetectorProps.createCompositeFailureAlarm} is true,
+the topic is attached to the composite alarm only.
 
 ---
 
