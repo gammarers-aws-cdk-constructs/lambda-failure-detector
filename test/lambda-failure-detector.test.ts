@@ -64,10 +64,26 @@ interface AlarmProperties {
   readonly Period?: unknown;
   readonly Statistic?: unknown;
   readonly AlarmActions?: readonly unknown[];
+  readonly AlarmName?: unknown;
+  readonly AlarmDescription?: unknown;
+  readonly Tags?: unknown;
 }
 
 interface AlarmResource {
   readonly Properties: AlarmProperties;
+}
+
+/** Composite alarm fields these tests read from a synthesized resource. */
+interface CompositeAlarmProperties {
+  readonly AlarmRule?: unknown;
+  readonly AlarmActions?: readonly unknown[];
+  readonly AlarmName?: unknown;
+  readonly AlarmDescription?: unknown;
+  readonly Tags?: unknown;
+}
+
+interface CompositeAlarmResource {
+  readonly Properties: CompositeAlarmProperties;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
@@ -105,6 +121,9 @@ const readAlarmProperties = (value: unknown): AlarmProperties => {
     Period: value.Period,
     Statistic: value.Statistic,
     AlarmActions: readUnknownArray(value.AlarmActions),
+    AlarmName: value.AlarmName,
+    AlarmDescription: value.AlarmDescription,
+    Tags: value.Tags,
   };
 };
 
@@ -128,6 +147,90 @@ const readAlarmResources = (template: Template): readonly AlarmResource[] => {
 
     return {
       Properties: readAlarmProperties(resource.Properties),
+    };
+  });
+};
+
+const readCompositeAlarmProperties = (value: unknown): CompositeAlarmProperties => {
+  if (!isRecord(value)) {
+    throw new Error('CloudWatch composite alarm resource has no properties.');
+  }
+
+  return {
+    AlarmRule: value.AlarmRule,
+    AlarmActions: readUnknownArray(value.AlarmActions),
+    AlarmName: value.AlarmName,
+    AlarmDescription: value.AlarmDescription,
+    Tags: value.Tags,
+  };
+};
+
+/**
+ * Flattens a CloudFormation string that may be emitted as Fn::Join.
+ *
+ * @param value - AlarmRule or AlarmDescription from the synthesized template.
+ * @returns Text with token references replaced by a placeholder.
+ */
+const flattenTemplateString = (value: unknown): string => {
+  if (typeof value === 'string') {
+    return value;
+  }
+
+  if (!isRecord(value) || !Array.isArray(value['Fn::Join'])) {
+    throw new Error('CloudWatch template string was not a string or Fn::Join.');
+  }
+
+  const join = value['Fn::Join'];
+  if (join.length !== 2 || !Array.isArray(join[1])) {
+    throw new Error('CloudWatch template string Fn::Join was malformed.');
+  }
+
+  return join[1].map((part) => (typeof part === 'string' ? part : 'TOKEN')).join('');
+};
+
+/**
+ * Flattens a composite AlarmRule that CloudFormation may emit as Fn::Join.
+ *
+ * @param rule - AlarmRule property from the synthesized composite alarm.
+ * @returns Rule text with GetAtt tokens replaced by a placeholder.
+ */
+const flattenAlarmRule = (rule: unknown): string => {
+  if (typeof rule === 'string') {
+    return rule;
+  }
+
+  if (!isRecord(rule) || !Array.isArray(rule['Fn::Join'])) {
+    throw new Error('CloudWatch composite alarm AlarmRule was not a string or Fn::Join.');
+  }
+
+  const join = rule['Fn::Join'];
+  if (join.length !== 2 || !Array.isArray(join[1])) {
+    throw new Error('CloudWatch composite alarm AlarmRule Fn::Join was malformed.');
+  }
+
+  return join[1].map((part) => (typeof part === 'string' ? part : 'ALARM_REF')).join('');
+};
+
+/**
+ * Reads synthesized CloudWatch composite alarms.
+ *
+ * @param template - Stack template under test.
+ * @returns Composite alarm properties used by the assertions below.
+ */
+const readCompositeAlarmResources = (template: Template): readonly CompositeAlarmResource[] => {
+  // aws-cdk-lib types Template.findResources as an index signature of any.
+  const resources: unknown = template.findResources('AWS::CloudWatch::CompositeAlarm');
+  if (!isRecord(resources)) {
+    throw new Error('CloudWatch composite alarm resources were not an object.');
+  }
+
+  return Object.values(resources).map((resource) => {
+    if (!isRecord(resource)) {
+      throw new Error('CloudWatch composite alarm resource was not an object.');
+    }
+
+    return {
+      Properties: readCompositeAlarmProperties(resource.Properties),
     };
   });
 };
@@ -182,13 +285,19 @@ describe('LambdaFailureDetector', () => {
     expect(detector.deadLetterErrorsAlarm).toBeUndefined();
     expect(detector.destinationDeliveryFailuresAlarm).toBeUndefined();
     expect(detector.iteratorAgeAlarm).toBeUndefined();
+    expect(detector.compositeFailureAlarm).toBeUndefined();
+    template.resourceCountIs('AWS::CloudWatch::CompositeAlarm', 0);
 
     const errors = findAlarmByMetricName(template, 'Errors');
     const throttles = findAlarmByMetricName(template, 'Throttles');
     expect(errors.AlarmActions).toBeUndefined();
     expect(errors.Namespace).toBe('AWS/Lambda');
+    expect(errors.AlarmName).toBeUndefined();
+    expect(flattenTemplateString(errors.AlarmDescription)).toBe('Lambda Errors for function TOKEN');
     expect(throttles.AlarmActions).toBeUndefined();
     expect(throttles.Namespace).toBe('AWS/Lambda');
+    expect(throttles.AlarmName).toBeUndefined();
+    expect(flattenTemplateString(throttles.AlarmDescription)).toBe('Lambda Throttles for function TOKEN');
     expect(detector.lambdaErrorsAlarm).toBeDefined();
     expect(detector.lambdaThrottlesAlarm).toBeDefined();
   });
@@ -229,6 +338,10 @@ describe('LambdaFailureDetector', () => {
     for (const alarm of alarms) {
       expect(alarm.Properties.AlarmActions).toHaveLength(1);
     }
+
+    expect(flattenTemplateString(findAlarmByMetricName(template, 'ResourceWaitFailed').AlarmDescription)).toBe(
+      'Log filter ResourceWaitFailed (App/Lambda/ResourceWaitFailed) for function TOKEN',
+    );
   });
 
   it('passes a JSON field filter pattern through without wrapping it', () => {
@@ -371,6 +484,137 @@ describe('LambdaFailureDetector', () => {
       EXPECTED_ITERATOR_AGE_THRESHOLD_MS,
     );
   });
+
+  it('creates a composite alarm without SNS actions when topic is omitted', () => {
+    const { stack, fn } = createFixture();
+
+    const detector = new LambdaFailureDetector(stack, 'Detector', {
+      lambdaFunction: fn,
+      createCompositeFailureAlarm: true,
+    });
+
+    const template = Template.fromStack(stack);
+    expectFailureAlarmShape(template, 2);
+    template.resourceCountIs('AWS::CloudWatch::CompositeAlarm', 1);
+    expect(detector.compositeFailureAlarm).toBeDefined();
+
+    const alarms = readAlarmResources(template);
+    for (const alarm of alarms) {
+      expect(alarm.Properties.AlarmActions).toBeUndefined();
+    }
+
+    const composite = readCompositeAlarmResources(template)[0];
+    expect(composite.Properties.AlarmActions).toBeUndefined();
+    expect(flattenAlarmRule(composite.Properties.AlarmRule)).toBe(
+      '(ALARM("ALARM_REF") OR ALARM("ALARM_REF"))',
+    );
+  });
+
+  it('notifies the topic from the composite alarm only', () => {
+    const { stack, fn, logGroup } = createFixture();
+    const topic = new Topic(stack, 'Alarms');
+
+    const detector = new LambdaFailureDetector(stack, 'Detector', {
+      topic,
+      lambdaFunction: fn,
+      logGroup,
+      logFailureFilters: [RESOURCE_WAIT_FAILED],
+      platformMetrics: {
+        deadLetterErrors: true,
+        destinationDeliveryFailures: true,
+        iteratorAge: true,
+      },
+      createCompositeFailureAlarm: true,
+    });
+
+    const template = Template.fromStack(stack);
+    template.resourceCountIs('AWS::CloudWatch::Alarm', 6);
+    template.resourceCountIs('AWS::CloudWatch::CompositeAlarm', 1);
+    expect(detector.compositeFailureAlarm).toBeDefined();
+
+    const alarms = readAlarmResources(template);
+    for (const alarm of alarms) {
+      expect(alarm.Properties.AlarmActions).toBeUndefined();
+    }
+
+    const composite = readCompositeAlarmResources(template)[0];
+    expect(composite.Properties.AlarmActions).toHaveLength(1);
+    expect(flattenAlarmRule(composite.Properties.AlarmRule)).toBe(
+      '(ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF") OR ALARM("ALARM_REF"))',
+    );
+  });
+
+  it('sets default descriptions and optional names, overrides, and tags', () => {
+    const { stack, fn, logGroup } = createFixture();
+
+    new LambdaFailureDetector(stack, 'Detector', {
+      lambdaFunction: fn,
+      logGroup,
+      logFailureFilters: [
+        {
+          ...RESOURCE_WAIT_FAILED,
+          alarmName: 'custom-log-alarm',
+          alarmDescription: 'custom log description',
+        },
+      ],
+      platformMetrics: {
+        deadLetterErrors: true,
+        destinationDeliveryFailures: true,
+        iteratorAge: true,
+      },
+      createCompositeFailureAlarm: true,
+      alarmNamePrefix: 'orders',
+      alarmTags: [
+        { key: 'service', value: 'orders' },
+      ],
+      alarmIdentity: {
+        errors: {
+          alarmName: 'custom-errors',
+          alarmDescription: 'custom errors description',
+        },
+        destinationDeliveryFailures: {
+          alarmName: 'custom-destination',
+        },
+        iteratorAge: {
+          alarmDescription: 'custom iterator description',
+        },
+        compositeFailure: {
+          alarmDescription: 'custom composite description',
+        },
+      },
+    });
+
+    const template = Template.fromStack(stack);
+    const errors = findAlarmByMetricName(template, 'Errors');
+    const throttles = findAlarmByMetricName(template, 'Throttles');
+    const deadLetterErrors = findAlarmByMetricName(template, 'DeadLetterErrors');
+    const destinationDeliveryFailures = findAlarmByMetricName(template, 'DestinationDeliveryFailures');
+    const iteratorAge = findAlarmByMetricName(template, 'IteratorAge');
+    const logAlarm = findAlarmByMetricName(template, 'ResourceWaitFailed');
+    const composite = readCompositeAlarmResources(template)[0];
+
+    expect(errors.AlarmName).toBe('custom-errors');
+    expect(errors.AlarmDescription).toBe('custom errors description');
+    expect(throttles.AlarmName).toBe('orders-Throttles');
+    expect(flattenTemplateString(throttles.AlarmDescription)).toBe('Lambda Throttles for function TOKEN');
+    expect(deadLetterErrors.AlarmName).toBe('orders-DeadLetterErrors');
+    expect(destinationDeliveryFailures.AlarmName).toBe('custom-destination');
+    expect(iteratorAge.AlarmDescription).toBe('custom iterator description');
+    expect(iteratorAge.AlarmName).toBe('orders-IteratorAge');
+    expect(logAlarm.AlarmName).toBe('custom-log-alarm');
+    expect(logAlarm.AlarmDescription).toBe('custom log description');
+    expect(composite.Properties.AlarmName).toBe('orders-CompositeFailure');
+    expect(composite.Properties.AlarmDescription).toBe('custom composite description');
+
+    for (const alarm of [errors, throttles, deadLetterErrors, destinationDeliveryFailures, iteratorAge, logAlarm]) {
+      expect(alarm.Tags).toEqual(expect.arrayContaining([
+        { Key: 'service', Value: 'orders' },
+      ]));
+    }
+    expect(composite.Properties.Tags).toEqual(expect.arrayContaining([
+      { Key: 'service', Value: 'orders' },
+    ]));
+  });
 });
 
 interface SynthesisSnapshotCase {
@@ -423,6 +667,29 @@ const SYNTHESIS_SNAPSHOT_CASES: readonly SynthesisSnapshotCase[] = [
         iteratorAge: true,
         iteratorAgeThreshold: 120_000,
       },
+    }),
+  },
+  {
+    name: 'composite failure alarm with topic',
+    createProps: ({ stack, fn, logGroup }) => ({
+      topic: new Topic(stack, 'Alarms'),
+      lambdaFunction: fn,
+      logGroup,
+      logFailureFilters: [RESOURCE_WAIT_FAILED],
+      createCompositeFailureAlarm: true,
+    }),
+  },
+  {
+    name: 'alarm identity prefix and tags',
+    createProps: ({ fn, logGroup }) => ({
+      lambdaFunction: fn,
+      logGroup,
+      logFailureFilters: [RESOURCE_WAIT_FAILED],
+      createCompositeFailureAlarm: true,
+      alarmNamePrefix: 'orders',
+      alarmTags: [
+        { key: 'service', value: 'orders' },
+      ],
     }),
   },
 ];
