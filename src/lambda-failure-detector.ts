@@ -33,6 +33,14 @@ const ITERATOR_AGE_STATISTIC = 'Maximum';
 const ITERATOR_AGE_DEFAULT_THRESHOLD_MS = 60_000;
 /** CloudWatch namespace for Lambda platform metrics. */
 const LAMBDA_METRIC_NAMESPACE = 'AWS/Lambda';
+/** CloudWatch metric names for Lambda platform failure alarms. */
+const LAMBDA_METRIC_NAME = Object.freeze({
+  ERRORS: 'Errors',
+  THROTTLES: 'Throttles',
+  DEAD_LETTER_ERRORS: 'DeadLetterErrors',
+  DESTINATION_DELIVERY_FAILURES: 'DestinationDeliveryFailures',
+  ITERATOR_AGE: 'IteratorAge',
+} as const);
 /** Metric filter value emitted per matching log event. */
 const LOG_METRIC_VALUE = '1';
 /** Default value when no matching log events occur in the period. */
@@ -404,7 +412,7 @@ const createOptionalPlatformAlarms = (
       'LambdaDeadLetterErrorsAlarm',
       createLambdaPlatformMetric(
         lambdaFunction,
-        'DeadLetterErrors',
+        LAMBDA_METRIC_NAME.DEAD_LETTER_ERRORS,
         alarmConfig.period,
         FAILURE_ALARM_STATISTIC,
       ),
@@ -412,7 +420,7 @@ const createOptionalPlatformAlarms = (
       resolveAlarmAppearance(
         identityContext,
         ALARM_NAME_SUFFIX.DEAD_LETTER_ERRORS,
-        defaultPlatformAlarmDescription('DeadLetterErrors', identityContext.functionName),
+        defaultPlatformAlarmDescription(LAMBDA_METRIC_NAME.DEAD_LETTER_ERRORS, identityContext.functionName),
         identityContext.alarmIdentity?.deadLetterErrors,
       ),
       alarmTopic,
@@ -426,7 +434,7 @@ const createOptionalPlatformAlarms = (
       'LambdaDestinationDeliveryFailuresAlarm',
       createLambdaPlatformMetric(
         lambdaFunction,
-        'DestinationDeliveryFailures',
+        LAMBDA_METRIC_NAME.DESTINATION_DELIVERY_FAILURES,
         alarmConfig.period,
         FAILURE_ALARM_STATISTIC,
       ),
@@ -434,7 +442,7 @@ const createOptionalPlatformAlarms = (
       resolveAlarmAppearance(
         identityContext,
         ALARM_NAME_SUFFIX.DESTINATION_DELIVERY_FAILURES,
-        defaultPlatformAlarmDescription('DestinationDeliveryFailures', identityContext.functionName),
+        defaultPlatformAlarmDescription(LAMBDA_METRIC_NAME.DESTINATION_DELIVERY_FAILURES, identityContext.functionName),
         identityContext.alarmIdentity?.destinationDeliveryFailures,
       ),
       alarmTopic,
@@ -446,7 +454,7 @@ const createOptionalPlatformAlarms = (
     iteratorAgeAlarm = createMetricAlarm(scope, 'LambdaIteratorAgeAlarm', {
       metric: createLambdaPlatformMetric(
         lambdaFunction,
-        'IteratorAge',
+        LAMBDA_METRIC_NAME.ITERATOR_AGE,
         alarmConfig.period,
         ITERATOR_AGE_STATISTIC,
       ),
@@ -457,7 +465,7 @@ const createOptionalPlatformAlarms = (
       appearance: resolveAlarmAppearance(
         identityContext,
         ALARM_NAME_SUFFIX.ITERATOR_AGE,
-        defaultPlatformAlarmDescription('IteratorAge', identityContext.functionName),
+        defaultPlatformAlarmDescription(LAMBDA_METRIC_NAME.ITERATOR_AGE, identityContext.functionName),
         identityContext.alarmIdentity?.iteratorAge,
       ),
     });
@@ -865,7 +873,7 @@ export class LambdaFailureDetector extends Construct {
       resolveAlarmAppearance(
         identityContext,
         ALARM_NAME_SUFFIX.ERRORS,
-        defaultPlatformAlarmDescription('Errors', identityContext.functionName),
+        defaultPlatformAlarmDescription(LAMBDA_METRIC_NAME.ERRORS, identityContext.functionName),
         identityContext.alarmIdentity?.errors,
       ),
       childAlarmTopic,
@@ -882,7 +890,7 @@ export class LambdaFailureDetector extends Construct {
       resolveAlarmAppearance(
         identityContext,
         ALARM_NAME_SUFFIX.THROTTLES,
-        defaultPlatformAlarmDescription('Throttles', identityContext.functionName),
+        defaultPlatformAlarmDescription(LAMBDA_METRIC_NAME.THROTTLES, identityContext.functionName),
         identityContext.alarmIdentity?.throttles,
       ),
       childAlarmTopic,
